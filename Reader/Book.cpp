@@ -324,6 +324,165 @@ BOOL Book::IsValid(void)
     return Page::IsValid() && !IsLoading();
 }
 
+static BOOL IsAsciiAlnum(wchar_t ch)
+{
+    return (ch >= L'a' && ch <= L'z')
+        || (ch >= L'A' && ch <= L'Z')
+        || (ch >= L'0' && ch <= L'9');
+}
+
+static BOOL IsJoinBlank(wchar_t ch)
+{
+    return ch == L' ' || ch == L'\t' || ch == L'\v' || ch == L'\f'
+        || ch == 0x3000 || ch == 0xA0;
+}
+
+static BOOL IsLeadingContinuationPunct(wchar_t ch)
+{
+    switch (ch)
+    {
+    case L',':
+    case L'.':
+    case L'!':
+    case L'?':
+    case L';':
+    case L':':
+    case L')':
+    case L']':
+    case L'}':
+    case 0xFF0C: // fullwidth comma
+    case 0x3001: // ideographic comma
+    case 0x3002: // ideographic full stop
+    case 0xFF1B: // fullwidth semicolon
+    case 0xFF1A: // fullwidth colon
+    case 0xFF1F: // fullwidth question mark
+    case 0xFF01: // fullwidth exclamation mark
+    case 0xFF09: // fullwidth right parenthesis
+    case 0x3011: // right black lenticular bracket
+    case 0x300B: // right double angle bracket
+    case 0x3009: // right angle bracket
+    case 0x300D: // right corner bracket
+    case 0x300F: // right white corner bracket
+    case 0x2019: // right single quotation mark
+    case 0x201D: // right double quotation mark
+        return TRUE;
+    default:
+        return FALSE;
+    }
+}
+
+static int GetNewLineLength(wchar_t *p_data, int len, int pos)
+{
+    if (pos >= len)
+        return 0;
+    if (p_data[pos] == L'\r')
+        return (pos + 1 < len && p_data[pos + 1] == L'\n') ? 2 : 1;
+    if (p_data[pos] == L'\n')
+        return 1;
+    return 0;
+}
+
+static int SkipJoinBreak(wchar_t *p_data, int len, int pos)
+{
+    while (pos < len)
+    {
+        int lf_len = GetNewLineLength(p_data, len, pos);
+        if (lf_len > 0)
+        {
+            pos += lf_len;
+            continue;
+        }
+        if (IsJoinBlank(p_data[pos]))
+        {
+            pos++;
+            continue;
+        }
+        break;
+    }
+    return pos;
+}
+
+// Merge inline continuations like "F1\n-F2" and "\n, text".
+// Leading/trailing blanks around the line break are ignored.
+// Does NOT merge normal list items like "- item" (space after hyphen).
+static void MergeBrokenHyphenatedTerms(wchar_t *p_data, int *p_len)
+{
+    int len = *p_len;
+    int write_pos = 0;
+
+    for (int i = 0; i < len; i++)
+    {
+        int lf_len = GetNewLineLength(p_data, len, i);
+        if (lf_len > 0)
+        {
+            if (write_pos > 0)
+            {
+                int prev_pos = write_pos - 1;
+                while (prev_pos >= 0 && IsJoinBlank(p_data[prev_pos]))
+                    prev_pos--;
+
+                if (prev_pos < 0)
+                    goto _copy_char;
+
+                wchar_t prev_ch = p_data[prev_pos];
+                BOOL prev_alnum = IsAsciiAlnum(prev_ch);
+
+                if (prev_alnum)
+                {
+                    int next_pos = SkipJoinBreak(p_data, len, i + lf_len);
+                    if (next_pos < len && p_data[next_pos] == L'-')
+                    {
+                        int after_hyphen = next_pos + 1;
+                        if (after_hyphen < len)
+                        {
+                            if (IsAsciiAlnum(p_data[after_hyphen]))
+                            {
+                                // Merge: skip the newline, write the hyphen
+                                write_pos = prev_pos + 1;
+                                i = next_pos;
+                                p_data[write_pos++] = p_data[i];
+                                continue;
+                            }
+                        }
+                    }
+                }
+
+                if (prev_ch == L'-' && prev_pos > 0 && IsAsciiAlnum(p_data[prev_pos - 1]))
+                {
+                    int next_pos = SkipJoinBreak(p_data, len, i + lf_len);
+                    if (next_pos < len)
+                    {
+                        if (IsAsciiAlnum(p_data[next_pos]))
+                        {
+                            // Merge: skip the newline (hyphen already written)
+                            write_pos = prev_pos + 1;
+                            i = next_pos - 1;
+                            continue;
+                        }
+                    }
+                }
+
+                {
+                    int next_pos = SkipJoinBreak(p_data, len, i + lf_len);
+                    if (next_pos < len && IsLeadingContinuationPunct(p_data[next_pos]))
+                    {
+                        write_pos = prev_pos + 1;
+                        i = next_pos;
+                        p_data[write_pos++] = p_data[i];
+                        continue;
+                    }
+                }
+            }
+        }
+
+_copy_char:
+        p_data[write_pos++] = p_data[i];
+    }
+
+    p_data[write_pos] = L'\0';
+    *p_len = write_pos;
+}
+
 BOOL Book::FormatText(wchar_t *p_data, int *p_len)
 {
     wchar_t *p_src_text = p_data, *p_dst_text;
@@ -334,6 +493,10 @@ BOOL Book::FormatText(wchar_t *p_data, int *p_len)
 
     if (!p_src_text || src_len <= 0)
         return FALSE;
+
+    // Merge inline continuations before normalization.
+    MergeBrokenHyphenatedTerms(p_data, p_len);
+    src_len = *p_len;
 
     p_dst_text = (wchar_t *)malloc(sizeof(wchar_t) * (src_len + 1));
     if (!p_dst_text)
@@ -448,6 +611,15 @@ BOOL Book::GetLine(wchar_t* text, int len, int *line_len, int *lf_len, int *is_b
                 *line_len = i;
             if (lf_len)
                 *lf_len = 2;
+            return TRUE;
+        }
+
+        if (text[i] == 0x0D) // \r
+        {
+            if (line_len)
+                *line_len = i;
+            if (lf_len)
+                *lf_len = 1;
             return TRUE;
         }
 

@@ -42,8 +42,6 @@ bool IsSeparatorChar(wchar_t ch)
     case _T(')'):
     case _T('（'):
     case _T('）'):
-    case _T('['):
-    case _T(']'):
     case _T('{'):
     case _T('}'):
     case _T('《'):
@@ -156,6 +154,9 @@ bool LooksLikeTitleLine(const wchar_t* text, int len)
     if (IsGenericTitle(trimmed))
         return false;
     if (IsSeparatorLine(trimmed.c_str(), (int)trimmed.size()))
+        return false;
+    // Leading hyphen lines are continuations or lists, not chapter titles.
+    if (trimmed[0] == L'-')
         return false;
 
     for (size_t i = 0; i < trimmed.size(); i++)
