@@ -872,7 +872,20 @@ int Page::ParagraphToLines(HDC hdc, int start, int length, int width, int height
         }
         else if (is_hyphen(m_Text[i]))
         {
-            word_start = i + 1;
+            // Don't break alphanumeric hyphenated terms like F1-F2, mRNA-1
+            BOOL prev_alnum = (i > start
+                && ((m_Text[i - 1] >= L'a' && m_Text[i - 1] <= L'z')
+                 || (m_Text[i - 1] >= L'A' && m_Text[i - 1] <= L'Z')
+                 || (m_Text[i - 1] >= L'0' && m_Text[i - 1] <= L'9')));
+            BOOL next_alnum = (i + 1 < end
+                && ((m_Text[i + 1] >= L'a' && m_Text[i + 1] <= L'z')
+                 || (m_Text[i + 1] >= L'A' && m_Text[i + 1] <= L'Z')
+                 || (m_Text[i + 1] >= L'0' && m_Text[i + 1] <= L'9')));
+
+            if (!prev_alnum || !next_alnum)
+            {
+                word_start = i + 1;
+            }
             is_blank_line = 0;
         }
         else
